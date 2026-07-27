@@ -1,0 +1,5 @@
+{
+  "type": "module",
+  "private": true,
+  "description": "Declares the browser ES modules in js/ as ESM so Node's test runner (tests/js/*.mjs) can import them directly. Browsers ignore this file; no runtime behaviour changes. Added 2026-06-25 to enable the §A automated test suite (AT-1..AT-6)."
+}

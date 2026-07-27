@@ -164,6 +164,27 @@
                 <option value="high">High (responsive)</option>
             </select>
         </div>
+        <div class="mt" style="padding: 10px; border: 1px solid black;">
+            <span class="small"><b>Harmonic-context tuning</b></span>
+            <div class="small mt">Refines tuning <i>within</i> whichever key the key-source policy
+            supplies. Both affect the internal synthesiser and MPE output only: a bulk MTS
+            Scale/Octave table has one entry per pitch class and so cannot express a tuning that
+            depends on harmonic function or on position in time.</div>
+            <div style="margin-top: 6px;">
+                <label title="Tunes chord tones by their function in the detected chord rather than by key alone: a dominant seventh takes the septimal 7/4 (about 31 cents flatter than the 12-TET minor seventh), and thirds and fifths are tuned relative to the chord root. Requires three or more notes sounding and an exact match against a chord template. Falls back to key-based tuning whenever no chord is identified.">
+                    <input type="checkbox" id="chordAwareTuning" checked>
+                    Chord-aware JI
+                    <span style="font-size: 11px; color: #666;">(septimal 7/4 on dominant sevenths)</span>
+                </label>
+            </div>
+            <div style="margin-top: 4px;">
+                <label title="Tracks the running sum of applied tuning deviations. When it exceeds 35 cents the correction is spread over the next 3 notes rather than snapped back to equal temperament, so the pitch centre does not drift over long passages. Resets on key change.">
+                    <input type="checkbox" id="driftCorrection" checked>
+                    Comma-drift correction
+                    <span style="font-size: 11px; color: #666;">(35 cent threshold, spread over 3 notes)</span>
+                </label>
+            </div>
+        </div>
     </div>
     
     <div class="section">

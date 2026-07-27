@@ -2,7 +2,9 @@
 // Handles MIDI device management, note processing, key detection, and tuning
 
 import { keyDetector, NOTE_NAMES } from './key-detection.js';
-import { getKeyRoot, isMinorKey, centsToPitchBend, pitchBendToCents, computeAnchoredScaleOctaveTuning } from './tuning-core.js';
+import { getKeyRoot, isMinorKey, centsToPitchBend, pitchBendToCents, computeAnchoredScaleOctaveTuning,
+         calculateJICentsWithFunction, CommaDriftTracker } from './tuning-core.js';
+import { ChordTracker } from './chord-detection.js';
 import * as mpe from './tuning-mpe.js';
 import * as mts from './tuning-mts.js';
 import { MTSTableGate } from './tuning-gate.js';
@@ -73,6 +75,15 @@ function resolveAnchoredTuning(keyName) {
     const { centsArray, offsetCents } = computeAnchoredScaleOctaveTuning(
         getKeyRoot(keyName), isMinorKey(keyName), soundingPcs, appliedTuning.table
     );
+    // F1 (2026-07-27): the drift total is a running sum of deviations from ONE
+    // tonic, so it is meaningless across a key change — and the anchor offset
+    // computed just above already absorbs the accumulated displacement for
+    // continuity. Carrying the old sum forward would double-count it and
+    // trigger spurious corrections immediately after every modulation.
+    if (appliedTuning.key !== null && appliedTuning.key !== keyName) {
+        driftTracker.reset();
+    }
+
     appliedTuning = { key: keyName, table: centsArray, offsetCents };
     if (offsetCents !== 0) {
         console.log(`Key ${keyName}: table re-anchored ${offsetCents > 0 ? '+' : ''}${offsetCents}c for continuity`);
@@ -93,6 +104,92 @@ const mtsGate = new MTSTableGate((table, label) => {
 
 function textureIsBusy() {
     return Object.keys(activeNoteStacks).length > 0 || pedalRingingPcs.size > 0;
+}
+
+// --- F1 wire-up (2026-07-27) ---------------------------------------------
+// Chord-aware tuning and comma-drift correction were implemented and unit-tested
+// in tuning-core.js but never reached from the runtime; the viva-readiness audit
+// of 2026-07-26 found both unreachable. They are enabled here.
+//
+// SCOPE — both are per-note deviations, so both apply ONLY on the per-note
+// pitch-bend path (internal synth and MPE). They deliberately do NOT feed the
+// bulk MTS Scale/Octave path, because a 12-entry per-pitch-class table cannot
+// represent either one:
+//   * chord-aware tuning gives the same pitch class different cents depending on
+//     its function in the current chord (F is -29.2c as the seventh of G7, but
+//     -1.96c as the fourth degree of C);
+//   * drift correction gives the same pitch class different cents over time.
+// Forcing either into the MTS table would retune sounding notes, which is the
+// artefact the G1 gate was added to prevent on 2026-07-12.
+//
+// Both fall back to the anchored table whenever they have nothing to say, so the
+// default audible behaviour is unchanged from the post-PR-#24 engine except when
+// a chord is positively identified or drift actually exceeds threshold. Both sit
+// downstream of the KS1 key-source policy: whichever detector supplies the tonal
+// centre, these refine the tuning WITHIN that key.
+//
+// Confirmations = 1, i.e. a chord is adopted the moment it is seen. This is
+// deliberate and is NOT the same judgement as the key detector's hysteresis.
+// The 2026-07-12 flip-flop diagnosis concerned retuning notes that were ALREADY
+// SOUNDING: each key switch rewrote the whole table and stepped held pitch
+// classes by up to 25.4 cents. Here nothing sounding is ever touched — a note's
+// pitch bend is fixed once, at attack, and never revised — so an unstable chord
+// reading cannot lurch the texture. It can only change how the NEXT attack is
+// tuned. Against that, a delay is actively harmful: the note that completes a
+// chord is usually the very note whose tuning the chord determines. Requiring a
+// second confirmation meant the seventh of a dominant 7th was always tuned
+// key-based (-1.96c) and only the following note saw the septimal 7/4 (-29.2c)
+// — verified in the browser on 2026-07-27, which is how this was caught.
+// ChordTracker retains its confirmation mechanism for any future path that does
+// retune sounding notes, where the hazard is real.
+const chordTracker = new ChordTracker(1);
+const driftTracker = new CommaDriftTracker();   // 35c threshold, 3-note smoothing
+
+function chordAwareEnabled() {
+    return document.getElementById('chordAwareTuning')?.checked ?? true;
+}
+function driftCorrectionEnabled() {
+    return document.getElementById('driftCorrection')?.checked ?? true;
+}
+
+// Pitch classes currently sounding, including notes ringing under the pedal.
+// Same population the anchoring estimator uses, so the chord the tuner reacts to
+// is the chord the listener is actually hearing.
+function soundingMidiNotes() {
+    const out = Object.keys(activeNoteStacks).map(Number);
+    for (const pc of pedalRingingPcs) out.push(pc);
+    return out;
+}
+
+function lowestSoundingPc() {
+    const held = Object.keys(activeNoteStacks).map(Number);
+    if (held.length === 0) return undefined;
+    return Math.min(...held) % 12;
+}
+
+// Rolling trace of the last 64 tuning decisions, for live inspection. The
+// audit's standing question is "show me, in a running session, a note tuned to
+// 7/4 because a dominant seventh was detected"; read it from the browser console
+// with `window.tuningTrace()`. Bounded, allocation-light, and never consulted by
+// the tuning path itself, so it cannot affect what is heard.
+const TUNING_TRACE_LIMIT = 64;
+const tuningTrace = [];
+const TRACE_PC_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'];
+
+function recordTuningDecision(note, keyName, cents, source) {
+    tuningTrace.push({
+        t: Date.now(),
+        note,
+        pitch: `${TRACE_PC_NAMES[note % 12]}${Math.floor(note / 12) - 1}`,
+        key: keyName,
+        cents: Math.round(cents * 1000) / 1000,
+        source,
+        chord: chordTracker.current
+            ? `${TRACE_PC_NAMES[chordTracker.current.chordRootPc]} ${chordTracker.current.chordQuality}`
+            : null,
+        cumulativeDriftCents: Math.round(driftTracker.getDriftState().cumulativeDrift * 100) / 100,
+    });
+    if (tuningTrace.length > TUNING_TRACE_LIMIT) tuningTrace.shift();
 }
 
 let predictiveJITable = {};
@@ -572,8 +669,44 @@ function applyTuning(note, velocity, channel) {
     // and MTS tables agree and key changes keep common tones in place — the
     // anchoring applies identically under every key-source policy.
     const table = resolveAnchoredTuning(resolved.key);
-    const pitchBend = centsToPitchBend(table[note % 12]);
-    return { note, velocity, pitchBend };
+    let cents = table[note % 12];
+    let source = 'key-anchored';
+
+    // The anchor offset the table carries. Chord-relative and drift-corrected
+    // cents are computed from the tonic, so they must take the same offset or a
+    // chord tone would jump by the offset relative to the notes around it —
+    // reintroducing exactly the discontinuity the A1 fix removed.
+    const offset = appliedTuning.offsetCents || 0;
+
+    // 1. Chord-aware tuning (Contribution 5). Highest precedence: when the
+    //    harmonic function of the note is known, it is better evidence than the
+    //    key alone. Silently inert unless a chord is positively identified.
+    if (chordAwareEnabled()) {
+        const chordInfo = chordTracker.update(soundingMidiNotes(), { bassPc: lowestSoundingPc() });
+        if (chordInfo) {
+            const r = calculateJICentsWithFunction(note, resolved.key, chordInfo);
+            if (r.source === 'chord') {
+                cents = r.cents + offset;
+                source = 'chord';
+            }
+        }
+    }
+
+    // 2. Comma-drift correction (Chapter 4 §4.4.5). Applies only on the
+    //    key-based path: a chord tone's tuning is fixed by its function, so
+    //    bending it to service a running drift total would defeat the point of
+    //    step 1. Drift is still ACCUMULATED on chord notes below so the running
+    //    sum reflects every note actually sounded.
+    if (driftCorrectionEnabled()) {
+        const d = driftTracker.applyWithDriftCorrection(note, resolved.key);
+        if (source !== 'chord' && d.driftCorrected) {
+            cents = d.cents + offset;
+            source = 'drift-corrected';
+        }
+    }
+
+    recordTuningDecision(note, resolved.key, cents, source);
+    return { note, velocity, pitchBend: centsToPitchBend(cents), tuningSource: source };
 }
 
 function applyPredictiveTuning(entry, note, velocity, queue) {
@@ -1004,6 +1137,11 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 window.handleNoteOn = handleNoteOn;
+window.handleNoteOff = handleNoteOff;
+// Live tuning-provenance inspector (see recordTuningDecision). Returns the last
+// 64 tuning decisions with the reason each note was tuned as it was.
+window.tuningTrace = (n = TUNING_TRACE_LIMIT) => tuningTrace.slice(-n);
+window.tuningTraceClear = () => { tuningTrace.length = 0; };
 window.keyDetector = keyDetector;
 window.midiRecorder = recorder;
 
