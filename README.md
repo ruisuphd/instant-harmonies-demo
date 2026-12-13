@@ -21,32 +21,32 @@ As you play, it infers the current key and retunes each note from equal
 temperament to just-intonation ratios relative to that key — with no native
 installation, no desktop audio routing, and no plugin host.
 
-The thesis makes six headline contributions. This page is the runnable evidence
-for those that are observable at the keyboard:
+The thesis makes five headline contributions (Table 1.1). This page is the
+runnable evidence for those that are observable at the keyboard:
 
 | # | Contribution | Observable here |
 |---|---|---|
-| 1 | Hybrid reactive–predictive tuning architecture | Yes — reactive mode; predictive mode needs the backend |
-| 2 | Real-time, low-latency JI deployment in the browser | Yes — this page *is* the claim |
-| 3 | Pre-registered neural key-detection study | No — offline study; see thesis Ch. 6 |
-| 4 | Deployment-validity closure for the deployed detector | No — statistical analysis; see thesis Ch. 6 |
-| 5 | Chord-aware tuning | Partly — see "Chord-aware tuning" below, and its scope limit |
-| 6 | Reproducibility-first framework and open-source release | This repository is part of it |
+| 1 | Hybrid reactive and predictive architecture with harmonic-context tuning | Partly — reactive mode and chord-aware tuning; predictive mode needs the backend |
+| 2 | Real-time, low-latency just intonation deployment in the browser | Yes — this page *is* the claim |
+| 3 | Pre-registered AI key-detection study for symbolic MIDI | No — offline study; see thesis Ch. 6 |
+| 4 | An evaluation of the system as it runs | No — see thesis Ch. 6 |
+| 5 | Reproducibility-first evaluation framework | This repository is part of it |
 
 ### Please read this before judging what you hear
 
 **Which detector is running.** In the browser the tonal centre comes from the
 **classical three-profile ensemble** (Krumhansl–Kessler, Temperley,
 Albrecht–Shanahan, weighted 0.20 / 0.35 / 0.45) implemented in JavaScript. The
-neural detector evaluated in Chapter 6 — the T6_T1 cell, 0.6707 frame-weighted
-MIREX on the frozen ATEPP-41 split — is a PyTorch model that runs **server-side**
-and is reached over Socket.IO. It is not what tunes your playing unless the
-backend is connected and the key-source policy is set to GRU.
+neural detector evaluated in Chapter 6 — Model 3, 0.670 MIREX per note on the
+ATEPP-41 test split (mean of five training runs; the deployed run scored 0.679)
+— is a PyTorch model that runs **server-side** and is reached over Socket.IO.
+It tunes your playing only when the backend is connected: under the default
+key-source policy the browser uses the neural key while its latest key is less
+than 1.5 seconds old, and otherwise the ensemble (Chapter 4).
 
-This distinction matters, and the thesis states it: the headline detector result
-and the headline system demonstration describe different configurations. Nothing
-heard on this page should be taken as evidence for the Chapter 6 accuracy
-figures, or the reverse.
+This distinction matters: without the backend this page runs the ensemble
+only, so nothing heard here should be taken as evidence for the neural
+detector's Chapter 6 accuracy figures, or the reverse.
 
 **Tuning is only as good as the key.** Every retuning is relative to a detected
 key, so when the detector is wrong or still settling, the tuning follows it. Use
@@ -54,9 +54,10 @@ key, so when the detector is wrong or still settling, the tuning follows it. Use
 
 ### Requirements
 
-- A **Chromium-based browser** — Chrome, Edge, or Opera. Safari and Firefox do
-  not implement the Web MIDI API, so live input is disabled there; **File
-  Tuning** still works in any browser.
+- A **Chromium-based browser** — Chrome, Edge, or Opera. Safari does not
+  support the Web MIDI API, and Firefox needs a site-permission add-on for it
+  (Chapter 4), so live input is disabled there; **File Tuning** still works in
+  any browser.
 - A USB MIDI keyboard, or any virtual MIDI device.
 - For sound without an external instrument, choose **Internal Sound**.
 
@@ -75,7 +76,7 @@ key, so when the detector is wrong or still settling, the tuning follows it. Use
 5. Compare **Use MTS** and **Use MPE**. They should sound indistinguishable —
    the difference is the transport protocol, not the tuning.
 
-### Chord-aware tuning (Contribution 5) — and its scope limit
+### Chord-aware tuning (part of Contribution 1) — and its scope limit
 
 With three or more notes sounding and an exact match to a chord template, notes
 are tuned by their **function in the chord** rather than by key alone. The
@@ -98,15 +99,17 @@ Each row reports the note, the cents applied, the reason (`chord`,
 
 **Two honest limits.**
 
-- Chord-aware tuning and comma-drift correction apply to the **internal
-  synthesiser and MPE output only**. A bulk MTS Scale/Octave table has one entry
+- Chord-aware tuning and comma-drift correction apply to **per-note output
+  only**: MPE pitch bend, the MTS single-note message, and the internal
+  synthesiser. They are never written into the bulk MTS Scale/Octave table,
+  which has one entry
   per pitch class, so it cannot express a tuning that depends on harmonic
   function (F is −29 c as a chord seventh but −2 c as a scale degree) or on
   position in time. Forcing either into that table would retune notes already
   sounding — the artefact the note-boundary gate exists to prevent.
 - The detector here is a **real-time chord-template matcher** over sounding
   pitch classes. It is **not** Roman-numeral analysis, and it is not the BACHI
-  corpus work discussed in the thesis. Contribution 5's corpus-derived
+  corpus work discussed in the thesis. The thesis's corpus-derived chord
   statistics rest on separate offline artefacts and are not evidenced by this
   page.
 
@@ -121,13 +124,16 @@ within one key. Both this and chord-aware tuning can be switched off under
 
 ### Output tiers
 
-Three protocols are tried in order of precision, falling back when a tier is
-unavailable in the host environment:
+Two protocols are used live, and MIDI 2.0 is written only to a file:
 
-1. **MTS** (MIDI Tuning Standard, SysEx) — one message carries the 12 pitch-class
-   detune for the current key.
-2. **Precision-optimised MPE** — per-note pitch bend on separate channels.
-3. **MIDI 2.0** where the host supports it.
+1. **MTS** (MIDI Tuning Standard, SysEx), when System Exclusive permission is
+   granted — a single-note tuning message before each Note On, plus a
+   Scale/Octave table for the twelve pitch classes when the key changes, held
+   back until no notes are sounding.
+2. **Precision-optimised MPE**, when permission is not granted or MPE is
+   chosen — per-note pitch bend on separate channels, ±2 semitone range.
+3. **MIDI 2.0** — file export only (**File Tuning**), because browsers cannot
+   yet send Universal MIDI Packets.
 
 Chapter 4 gives the per-tier comparison and the reasoning behind the ordering.
 
